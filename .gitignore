@@ -1,0 +1,10 @@
+__pycache__/
+chrome_profile/
+ig_queue/
+photos/
+published/
+build/
+dist/
+release/
+pack/
+*.pyc
