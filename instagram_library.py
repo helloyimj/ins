@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import random
 import shutil
 from datetime import datetime
 
@@ -42,20 +43,65 @@ def pending_images(category):
     return found
 
 
+def pending_videos(category):
+    """카테고리 폴더에 넣어 둔 mp4. 영상 하나가 게시물 하나가 된다."""
+    category = instagram_categories.normalize(category)
+    folder = os.path.join(photos_root(), category)
+    found = []
+    for name in sorted(os.listdir(folder)):
+        if name.startswith("."):
+            continue
+        path = os.path.join(folder, name)
+        ext = os.path.splitext(name)[1].lower()
+        if os.path.isfile(path) and ext in folders.VIDEO_EXTS:
+            found.append(os.path.abspath(path))
+    return found
+
+
+_RESTAURANT_NEIGHBOR_GAP = 5
+
+
+def _spaced_restaurant_images(images, count):
+    """폴더 순서에서 한 장을 고르면 앞뒤 5장은 같은 선택에서 뺀다."""
+    order = list(range(len(images)))
+    random.shuffle(order)
+    chosen = []
+    blocked = set()
+    span = _RESTAURANT_NEIGHBOR_GAP
+    for index in order:
+        if index in blocked:
+            continue
+        chosen.append(index)
+        blocked.update(range(index - span, index + span + 1))
+        if len(chosen) >= count:
+            break
+    random.shuffle(chosen)
+    return [images[index] for index in chosen]
+
+
 def stage_posts(category, posts, carousel):
     """사진 carousel장씩 posts개를 잡아 ig_inbox 로 복사한다. 원본은 .hold 에 둔다."""
     category = instagram_categories.normalize(category)
     carousel = max(1, min(20, int(carousel)))
     posts = max(1, min(20, int(posts)))
+    made = []
+    # 영상은 직접 넣어 둔 것이라 먼저 올린다. 한 개가 게시물 하나.
+    for path in pending_videos(category)[:posts]:
+        made.append(_stage_one(category, [path], len(made) + 1))
+    posts -= len(made)
+    if posts <= 0:
+        return made
     images = pending_images(category)
+    if category == "맛집" and images:
+        images = _spaced_restaurant_images(images, posts * carousel)
+        print("맛집 사진은 무작위로 집고, 고른 파일의 앞뒤 5장은 빼 둡니다.")
     possible = len(images) // carousel
     if possible <= 0:
-        return []
+        return made
     posts = min(posts, possible)
-    made = []
     for index in range(posts):
         batch = images[index * carousel : (index + 1) * carousel]
-        made.append(_stage_one(category, batch, index + 1))
+        made.append(_stage_one(category, batch, len(made) + 1))
     return made
 
 

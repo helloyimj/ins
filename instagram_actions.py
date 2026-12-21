@@ -41,6 +41,47 @@ def captions_in(root):
     return made
 
 
+def _prepared_jobs(root):
+    """글과 사진을 미리 넣어 둔 폴더를 그대로 읽는다. 캡션은 다시 쓰지 않는다."""
+    found = folders.discover_jobs(root)
+    if not found:
+        raise RuntimeError("글과 사진이 있는 폴더가 없습니다. 크롬은 열리지 않았습니다.")
+    jobs = []
+    for job in found:
+        _guard()
+        if job["published"]:
+            print(f"이미 발행함: {job['name']}")
+            continue
+        if job["error"]:
+            raise RuntimeError(f"{job['name']}: {job['error']} 크롬은 열리지 않았습니다.")
+        if not job["images"] and not job["videos"]:
+            raise RuntimeError(f"{job['name']}: 사진이나 영상이 없습니다. 크롬은 열리지 않았습니다.")
+        if not (job.get("caption") or "").strip():
+            raise RuntimeError(
+                f"{job['name']}: 글 txt 파일이 없습니다. 파일 이름은 아무거나 괜찮고, txt 이면 본문으로 올립니다. "
+                "크롬은 열리지 않았습니다."
+            )
+        jobs.append(job)
+    if not jobs:
+        raise RuntimeError("새로 올릴 폴더가 없습니다. 이미 발행한 폴더만 있습니다.")
+    return jobs
+
+
+def publish_prepared(root, day_offset=None, spec=None):
+    """준비한 폴더를 즉시 올리거나, 고른 날짜로 예약한다."""
+    spec = _apply_rules(spec)
+    jobs = _prepared_jobs(root)
+    if day_offset is None:
+        _announce(jobs, None, "준비한 폴더를 바로 올립니다. 폴더의 글은 바꾸지 않습니다.")
+        _publish_and_settle(jobs)
+        return len(jobs)
+    times = rules.plan_times(len(jobs), day_offset, spec)
+    queue.enqueue_at([(job["folder"], when) for job, when in zip(jobs, times)])
+    _announce(jobs, times, "준비한 폴더를 예약합니다. 폴더의 글은 바꾸지 않습니다.")
+    _publish_and_settle(jobs, times)
+    return len(jobs)
+
+
 def _require_auto(topic):
     from ii_ai import cloudflare_ready
 
@@ -142,13 +183,14 @@ def _require_caption():
 def _staged_posts(category, count, spec):
     pending = library.pending_images(category)
     carousel = spec["carousel"]
-    if pending and len(pending) < carousel:
+    if pending and len(pending) < carousel and not library.pending_videos(category):
         raise RuntimeError(
             f"photos\\{category} 사진이 {len(pending)}장입니다. "
             f"장수를 {len(pending)} 이하로 맞추세요. 크롬은 열리지 않았습니다."
         )
-    if pending:
-        _require_caption()
+    # 당분간 캡션은 랜덤 이모지라 Cloudflare 검사 안 함
+    # if pending and category != "맛집":
+    #     _require_caption()
     return library.stage_posts(category, count, carousel)
 
 

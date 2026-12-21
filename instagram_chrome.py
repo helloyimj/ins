@@ -27,6 +27,7 @@ from work import check_stop
 HOME = "https://www.instagram.com/"
 PROFILE_NAME = "Default"
 LOGIN_WAIT_SECONDS = 600
+POST_GAP_SECONDS = 30
 
 
 def profile_dir():
@@ -250,7 +251,8 @@ def start_chrome(refresh_login=False):
         try:
             driver = webdriver.Chrome(options=options)
             driver.set_window_rect(x=40, y=40, width=1200, height=900)
-            print("크롬은 다른 창 뒤에 두어도 이어서 누릅니다. 최소화하면 뒤로 다시 펼칩니다.")
+            # 테스트 동안 뒤로 보내지 않는다.
+            # print("크롬은 다른 창 뒤에 두어도 이어서 누릅니다. 최소화하면 뒤로 다시 펼칩니다.")
             return driver
         except Exception as error:
             last_error = error
@@ -428,23 +430,25 @@ def _send_hwnd_back(hwnd):
 
 def _keep_chrome_in_background(driver):
     """앞에 띄우지 않고 창 뒤로 둔다. 최소화만 풀어서 화면 크기를 유지한다."""
-    hwnd = _chrome_hwnd()
-    if hwnd is None:
-        return
-    iconic = bool(_user32.IsIconic(hwnd))
-    _send_hwnd_back(hwnd)
-    if iconic and _user32.IsIconic(hwnd):
-        try:
-            driver.set_window_rect(x=40, y=40, width=1200, height=900)
-        except Exception:
-            pass
-        _send_hwnd_back(hwnd)
-        if not _background_note["restored"]:
-            print("최소화된 크롬을 다른 창 뒤에 다시 펼쳤습니다.")
-            _background_note["restored"] = True
-    elif not _background_note["sent"]:
-        print("크롬 창을 다른 창 뒤로 보냈습니다. 이 상태로 계속 누릅니다.")
-        _background_note["sent"] = True
+    # 테스트 동안 창을 뒤로 보내지 않는다.
+    return
+    # hwnd = _chrome_hwnd()
+    # if hwnd is None:
+    #     return
+    # iconic = bool(_user32.IsIconic(hwnd))
+    # _send_hwnd_back(hwnd)
+    # if iconic and _user32.IsIconic(hwnd):
+    #     try:
+    #         driver.set_window_rect(x=40, y=40, width=1200, height=900)
+    #     except Exception:
+    #         pass
+    #     _send_hwnd_back(hwnd)
+    #     if not _background_note["restored"]:
+    #         print("최소화된 크롬을 다른 창 뒤에 다시 펼쳤습니다.")
+    #         _background_note["restored"] = True
+    # elif not _background_note["sent"]:
+    #     print("크롬 창을 다른 창 뒤로 보냈습니다. 이 상태로 계속 누릅니다.")
+    #     _background_note["sent"] = True
 
 
 def _viewport_click(driver, element):
@@ -694,31 +698,170 @@ def _upload_files(driver, paths):
     time.sleep(1.5)
 
 
+def _tag_search_input(driver):
+    for element in driver.find_elements(By.CSS_SELECTOR, "input[name='userSearchInput']"):
+        if _shown(element):
+            return element
+    return None
+
+
+def _tag_search_clear(driver):
+    """태그 검색창의 닫기 버튼. 검색칸 옆 svg aria-label='지우기'다."""
+    return driver.execute_script(
+        """
+        const input = document.querySelector("input[name='userSearchInput']");
+        if (!input) return null;
+        const style = window.getComputedStyle(input);
+        if (style.display === 'none' || style.visibility === 'hidden') return null;
+        let node = input;
+        for (let i = 0; i < 12 && node; i += 1) {
+            const icon = node.querySelector ? node.querySelector("svg[aria-label='지우기']") : null;
+            if (icon) return icon;
+            node = node.parentElement;
+        }
+        return null;
+        """
+    )
+
+
+def _dismiss_tag_search(driver):
+    """태그 검색창이 있으면 X를 누른다. 창이 남아 있으면 공유하기를 누르지 않는다."""
+    if _tag_search_input(driver) is None:
+        return True
+    closed = False
+    for _ in range(3):
+        check_stop()
+        if _tag_search_input(driver) is None:
+            break
+        closer = _tag_search_clear(driver)
+        if closer is None:
+            break
+        _click_self(driver, closer)
+        time.sleep(0.35)
+        closed = True
+    if closed:
+        print("태그 검색창의 지우기를 눌렀습니다.")
+    return _tag_search_input(driver) is None
+
+
+def _element_is_clickable(driver, element):
+    """가운데 점이 그 버튼 자체인지 본다. 위에 다른 창이 있으면 누르지 않는다."""
+    driver.execute_script(
+        "arguments[0].scrollIntoView({block:'center', inline:'nearest'});",
+        element,
+    )
+    return bool(
+        driver.execute_script(
+            """
+            const el = arguments[0];
+            const rect = el.getBoundingClientRect();
+            if (rect.width < 1 || rect.height < 1) return false;
+            const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+            return !!(top && (top === el || el.contains(top) || top.contains(el)));
+            """,
+            element,
+        )
+    )
+
+
+def _click_share_button(driver):
+    """태그 검색창을 닫은 뒤, 가려지지 않은 공유하기만 누른다."""
+    labels = ("공유하기", "공유", "Share")
+    for _ in range(4):
+        check_stop()
+        if not _dismiss_tag_search(driver):
+            time.sleep(0.3)
+            continue
+        for label in labels:
+            nodes = driver.find_elements(
+                By.XPATH,
+                f"//div[@role='dialog']//div[@role='button' and normalize-space()='{label}']",
+            )
+            for node in nodes:
+                try:
+                    if not node.is_displayed():
+                        continue
+                    if (node.get_attribute("aria-disabled") or "").lower() == "true":
+                        continue
+                    if not _element_is_clickable(driver, node):
+                        print("공유하기 버튼이 다른 창에 가려져 있습니다.")
+                        continue
+                    _click_self(driver, node)
+                    return True
+                except Exception:
+                    continue
+        time.sleep(0.3)
+    return False
+
+
+def _caption_screen_note(driver):
+    try:
+        return driver.execute_script(
+            """
+            const parts = [];
+            for (const dialog of document.querySelectorAll("div[role='dialog']")) {
+                const heading = dialog.querySelector("h1, h2, [role='heading']");
+                const text = ((heading && heading.innerText) || '').trim();
+                if (text) parts.push('제목=' + text);
+                for (const box of dialog.querySelectorAll("[contenteditable='true'], textarea")) {
+                    parts.push('입력칸=' + (box.getAttribute('aria-label') || box.getAttribute('placeholder') || box.tagName));
+                }
+                for (const btn of dialog.querySelectorAll("div[role='button'], button")) {
+                    const t = (btn.innerText || '').trim();
+                    if (t && t.length <= 6) parts.push('버튼=' + t);
+                }
+            }
+            return [...new Set(parts)].slice(0, 12).join(', ');
+            """
+        ) or ""
+    except Exception:
+        return ""
+
+
 def _fill_caption(driver, caption):
     selectors = (
         "div[contenteditable='true'][aria-label='캡션 추가...']",
         "div[contenteditable='true'][aria-label='Write a caption...']",
+        "div[contenteditable='true'][aria-label*='캡션']",
+        "div[contenteditable='true'][aria-label*='caption' i]",
         "div[role='textbox'][data-lexical-editor='true']",
         "div[role='dialog'] div[role='textbox']",
+        "div[role='dialog'] div[contenteditable='true']",
+        "div[role='dialog'] textarea",
         "div[role='textbox']",
     )
-    deadline = time.time() + 12
+    deadline = time.time() + 25
+    began = time.time()
+    extra_next = 0
     box = None
     while time.time() < deadline and box is None:
         check_stop()
+        _dismiss_tag_search(driver)
+        if extra_next < 2 and time.time() - began > 3 + extra_next * 4:
+            if _click_next(driver, timeout=1):
+                extra_next += 1
+                print("캡션 칸이 안 보여서 다음을 한 번 더 눌렀습니다.")
+                time.sleep(1)
+                continue
         for selector in selectors:
             for element in driver.find_elements(By.CSS_SELECTOR, selector):
                 try:
-                    if element.is_displayed():
-                        box = element
-                        break
+                    if not element.is_displayed():
+                        continue
+                    label = (element.get_attribute("aria-label") or "") + (element.get_attribute("placeholder") or "")
+                    if any(word in label for word in ("검색", "Search", "태그", "Tag")):
+                        continue
+                    box = element
+                    break
                 except Exception:
                     continue
             if box is not None:
                 break
         time.sleep(0.3)
     if box is None:
-        raise RuntimeError("캡션 입력칸을 찾지 못했습니다.")
+        note = _caption_screen_note(driver)
+        raise RuntimeError("캡션 입력칸을 찾지 못했습니다." + (f" 화면: {note}" if note else ""))
+    _dismiss_tag_search(driver)
     _click_self(driver, box)
     driver.execute_script(
         """
@@ -730,7 +873,10 @@ def _fill_caption(driver, caption):
         range.selectNodeContents(el);
         selection.removeAllRanges();
         selection.addRange(range);
-        document.execCommand('selectAll', false, null);
+        const pasted = new DataTransfer();
+        pasted.setData('text/plain', text);
+        const paste = new ClipboardEvent('paste', {clipboardData: pasted, bubbles: true, cancelable: true});
+        if (!el.dispatchEvent(paste)) return;
         document.execCommand('insertText', false, text);
         """,
         box,
@@ -738,11 +884,7 @@ def _fill_caption(driver, caption):
     )
     written = (box.text or "").strip()
     if caption.strip()[:12] not in written:
-        try:
-            box.send_keys(Keys.CONTROL, "a")
-            box.send_keys(caption)
-        except Exception:
-            pass
+        raise RuntimeError("캡션 칸에 글이 들어가지 않았습니다. 공유는 누르지 않았습니다.")
     print("캡션을 넣었습니다.")
 
 
@@ -1087,31 +1229,86 @@ def _set_schedule(driver, when):
 
 def _page_text(driver):
     try:
-        return driver.execute_script("return document.body ? document.body.innerText : ''") or ""
+        return driver.execute_script(
+            """
+            const chunks = [];
+            if (document.body) chunks.push(document.body.innerText || '');
+            for (const node of document.querySelectorAll("div[role='dialog'] [aria-label], div[role='dialog'] h1, div[role='dialog'] h2, div[role='dialog'] [role='heading']")) {
+                const label = node.getAttribute('aria-label') || '';
+                const text = (node.innerText || '').trim();
+                if (label) chunks.push(label);
+                if (text && text.length < 80) chunks.push(text);
+            }
+            return chunks.join('\\n');
+            """
+        ) or ""
     except Exception:
         return ""
 
 
-def _wait_until_scheduled(driver, timeout=45):
-    """예약 중 → 게시물이 예약되었습니다 → 완료. 완료 전이면 성공으로 치지 않는다."""
+def _screen_heading(driver):
+    try:
+        return driver.execute_script(
+            """
+            const parts = [];
+            for (const node of document.querySelectorAll("div[role='dialog']")) {
+                const heading = node.querySelector("h1, h2, [role='heading']");
+                const text = ((heading && heading.innerText) || '').trim();
+                if (text) parts.push(text);
+            }
+            return parts.slice(0, 3).join(' / ');
+            """
+        ) or ""
+    except Exception:
+        return ""
+
+
+_SHARE_FAIL_MARKS = (
+    "게시물을 공유하지 못했습니다",
+    "게시물을 예약하지 못했습니다",
+    "Couldn't share",
+    "Couldn’t share",
+    "Couldn't schedule",
+    "Couldn’t schedule",
+    "Something went wrong",
+    "문제가 발생했습니다",
+)
+
+
+def _wait_until_notice(driver, busy, done, timeout=45, again=None):
+    """진행 안내가 끝나고 완료를 눌러야 한 건이 끝난다. 예약과 즉시발행이 같다."""
     deadline = time.time() + timeout
     saw_busy = False
+    retried = False
+    began = time.time()
     while time.time() < deadline:
         check_stop()
         text = _page_text(driver)
-        if "예약 중" in text and not saw_busy:
-            print("예약 중입니다.")
+        for mark in _SHARE_FAIL_MARKS:
+            if mark in text:
+                raise RuntimeError(
+                    f"인스타그램이 올리지 못했습니다: {mark}. "
+                    "완료는 누르지 않았고, 이 게시물은 성공으로 치지 않습니다."
+                )
+        if busy in text and not saw_busy:
+            print(f"{busy}입니다.")
             saw_busy = True
-        if "게시물이 예약되었습니다" in text:
-            print("게시물이 예약되었습니다.")
+        if done in text:
+            print(f"{done}.")
             if not _click_labeled_button(driver, ("완료", "Done"), timeout=6):
                 raise RuntimeError("완료 버튼을 찾지 못했습니다. 이 게시물은 끝난 것으로 치지 않습니다.")
-            print("완료를 눌렀습니다. 이 게시물 예약이 끝났습니다.")
+            print("완료를 눌렀습니다. 이 게시물이 끝났습니다.")
             return
+        if again is not None and not retried and not saw_busy and time.time() - began > 8:
+            retried = True
+            if again():
+                print("공유하기가 그대로라 한 번 더 눌렀습니다.")
         time.sleep(0.4)
+    heading = _screen_heading(driver)
+    shown = f" 화면에 보인 제목: {heading}" if heading else ""
     if saw_busy:
-        raise RuntimeError("예약 중 상태에서 멈췄습니다. 완료는 누르지 않았습니다.")
-    raise RuntimeError("게시물이 예약되었습니다 안내가 뜨지 않았습니다. 완료는 누르지 않았습니다.")
+        raise RuntimeError(f"{busy} 상태에서 멈췄습니다. 완료는 누르지 않았습니다.{shown}")
+    raise RuntimeError(f"{done} 안내가 뜨지 않았습니다. 완료는 누르지 않았습니다.{shown}")
 
 
 def post_job(driver, job, when=None):
@@ -1138,17 +1335,30 @@ def post_job(driver, job, when=None):
     time.sleep(0.6)
     if _click_next(driver, timeout=3):
         time.sleep(0.4)
+    _dismiss_tag_search(driver)
     _fill_caption(driver, caption)
+    _dismiss_tag_search(driver)
     if when is not None:
         _set_schedule(driver, when)
-        if not _click_labeled_button(driver, ("예약", "예약하기", "Schedule"), timeout=8):
-            raise RuntimeError("예약 버튼을 찾지 못했습니다. 공유는 누르지 않았습니다.")
-        print(f"예약 버튼을 눌렀습니다: {when:%Y-%m-%d %H:%M}  {job['name']}")
-        _wait_until_scheduled(driver)
+        finish = ("예약", "예약하기", "Schedule")
+        missed = "예약 버튼을 찾지 못했습니다. 공유는 누르지 않았습니다."
+        busy, done = "예약 중", "게시물이 예약되었습니다"
     else:
-        _click_any(driver, ("공유하기", "공유", "Share"))
-        print(f"공유 버튼을 눌렀습니다: {job['name']}")
-    time.sleep(2)
+        finish = ("공유하기", "공유", "Share")
+        missed = "공유 버튼을 찾지 못했습니다. 피드에 올라간 것으로 치지 않습니다."
+        busy, done = "공유 중", "게시물이 공유되었습니다"
+    if when is not None:
+        if not _click_labeled_button(driver, finish, timeout=8):
+            raise RuntimeError(missed)
+        print(f"예약 버튼을 눌렀습니다: {when:%Y-%m-%d %H:%M}  {job['name']}")
+        _wait_until_notice(driver, busy, done)
+    else:
+        if not _click_share_button(driver):
+            if _tag_search_input(driver) is not None:
+                raise RuntimeError("태그 검색창이 열려 있어 공유하기를 누르지 않았습니다.")
+            raise RuntimeError(missed)
+        print(f"공유하기 버튼을 눌렀습니다: {job['name']}")
+        _wait_until_notice(driver, busy, done, again=_click_share_button)
     folders.mark_published(job["folder"], job["kind"], True)
 
 
@@ -1181,10 +1391,14 @@ def publish_jobs(jobs, times=None):
             except Exception as error:
                 print(f"발행하지 못함: {job['name']} / {error}")
                 raise
-            if index + 1 < len(jobs):
-                print("다음 게시물은 만들기부터 다시 엽니다.")
             driver.get(HOME)
-            time.sleep(1)
+            if index + 1 < len(jobs):
+                print(f"다음 게시물까지 {POST_GAP_SECONDS}초 쉽니다.")
+                gap_deadline = time.time() + POST_GAP_SECONDS
+                while time.time() < gap_deadline:
+                    check_stop()
+                    time.sleep(0.5)
+                print("다음 게시물은 만들기부터 다시 엽니다.")
     finally:
         print("발행 동작이 끝났습니다. 크롬을 닫습니다.")
         try:

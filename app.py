@@ -222,7 +222,7 @@ class MainWindow(QWidget):
             self.carousel_box.addItem(f"{count}장", count)
         self.carousel_box.setCurrentIndex(max(0, self.carousel_box.findData(saved_rules["carousel"])))
         fit_combo_to_contents(self.carousel_box, extra=64)
-        _add_combo("장수", self.carousel_box)
+        _add_combo("게시물당 사진", self.carousel_box)
 
         self.tag_box = GlassCombo(arrow_inset=11)
         self.tag_box.setStyleSheet(SCHEDULE_COMBO_QSS)
@@ -230,8 +230,7 @@ class MainWindow(QWidget):
         self.tag_box.addItem("태그 끄기", 0)
         for count in range(1, 6):
             self.tag_box.addItem(f"태그 {count}", count)
-        tag_value = saved_rules["hashtag_count"] if saved_rules["hashtags_on"] else 0
-        self.tag_box.setCurrentIndex(max(0, self.tag_box.findData(tag_value)))
+        self.tag_box.setCurrentIndex(max(0, self.tag_box.findData(0)))
         fit_combo_to_contents(self.tag_box, extra=64)
         _add_combo("해시태그", self.tag_box)
 
@@ -313,6 +312,10 @@ class MainWindow(QWidget):
         folder_button.clicked.connect(self.run_folder)
         button_row.addWidget(folder_button)
         row_buttons.append(folder_button)
+        photo_button = GlassButton("사진추가")
+        photo_button.clicked.connect(self.open_photos)
+        button_row.addWidget(photo_button)
+        row_buttons.append(photo_button)
         connect_button = GlassButton("로그인")
         connect_button.clicked.connect(self.open_connect)
         button_row.addWidget(connect_button)
@@ -563,8 +566,10 @@ class MainWindow(QWidget):
             self.append_log("장기 토큰은 없습니다. 발행은 크롬 로그인으로 합니다.\n")
         for name in instagram_library.instagram_categories.CATEGORIES:
             count = len(instagram_library.pending_images(name))
-            if count:
-                self.append_log(f"  photos\\{name} 사진 {count}장\n")
+            videos = len(instagram_library.pending_videos(name))
+            if count or videos:
+                extra = f", 영상 {videos}개" if videos else ""
+                self.append_log(f"  photos\\{name} 사진 {count}장{extra}\n")
         try:
             jobs = instagram_folder.discover_jobs()
         except Exception as error:
@@ -730,7 +735,7 @@ class MainWindow(QWidget):
         spec = self._current_rules()
         if auto:
             note = "주제 글로 사진과 캡션을 만들어 바로 올립니다. 크롬이 열리면 2단계 인증은 그 창에서 직접 하세요.\n"
-        elif instagram_library.pending_images(category):
+        elif instagram_library.pending_images(category) or instagram_library.pending_videos(category):
             note = "즉시발행을 진행합니다. 크롬이 열리면 2단계 인증은 그 창에서 직접 하세요.\n"
         else:
             note = "올릴 사진이 없으면 크롬은 열리지 않습니다.\n"
@@ -755,6 +760,24 @@ class MainWindow(QWidget):
             else "폴더 사진을 예약 시각에 올립니다. 크롬이 열리면 2단계 인증은 직접 하세요.\n",
         )
 
+    def open_photos(self):
+        """선택한 카테고리의 사진 폴더를 탐색기로 연다."""
+        import os
+
+        import instagram_categories
+        import instagram_library
+
+        category = instagram_categories.normalize(self._selected_category())
+        instagram_library.photos_root()
+        path = os.path.join(paths.app_dir(), "photos", category)
+        os.makedirs(path, exist_ok=True)
+        try:
+            os.startfile(path)
+        except Exception as error:
+            self.append_log(f"폴더를 열지 못했습니다: {error}\n")
+            return
+        self.append_log(f"photos\\{category} 폴더를 열었습니다. 사진을 넣고 다시 발행하세요.\n")
+
     def run_folder(self):
         if self.busy:
             self.append_log("이미 작업이 진행 중입니다.\n")
@@ -764,16 +787,36 @@ class MainWindow(QWidget):
 
         chosen = QFileDialog.getExistingDirectory(
             self,
-            "사진 또는 영상과 memo.txt 가 있는 폴더",
+            "글 txt와 사진이 들어 있는 폴더",
             instagram_folder.inbox_root(),
         )
         if not chosen:
             self.append_log("폴더발행을 취소했습니다.\n")
             return
-        self.append_log(f"폴더발행: {chosen}\n")
+        box = QMessageBox(self)
+        box.setWindowTitle("폴더발행")
+        box.setText("이 폴더에 넣어 둔 글과 사진을 올립니다.")
+        now_button = box.addButton("즉시발행", QMessageBox.ButtonRole.AcceptRole)
+        later_button = box.addButton("예약발행", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is not now_button and clicked is not later_button:
+            self.append_log("폴더발행을 취소했습니다.\n")
+            return
+        day = self._selected_day()
+        spec = self._current_rules()
+        if clicked is now_button:
+            self.append_log(f"폴더발행 즉시: {chosen}\n")
+            self.run_task(
+                lambda: instagram_actions.publish_prepared(chosen, None, spec),
+                "폴더에 넣어 둔 글과 사진을 바로 올립니다.\n",
+            )
+            return
+        self.append_log(f"폴더발행 예약: {chosen}\n")
         self.run_task(
-            lambda: instagram_actions.captions_in(chosen),
-            "사진과 영상은 그대로 두고 캡션만 작성합니다.\n",
+            lambda: instagram_actions.publish_prepared(chosen, day, spec),
+            "폴더에 넣어 둔 글과 사진을 고른 날짜로 예약합니다.\n",
         )
 
     def open_connect(self):

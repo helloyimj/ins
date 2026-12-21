@@ -11,8 +11,8 @@ import paths
 
 DEFAULTS = {
     "carousel": 1,
-    "hashtags_on": True,
-    "hashtag_count": 5,
+    "hashtags_on": False,
+    "hashtag_count": 0,
     "posts_per_day": 1,
     "mode": "window",
     "window_start": "11:00",

@@ -1,8 +1,10 @@
-"""캡션을 만든다. 국내여행·맛집은 prompts/캡션_*.md, 그 외는 prompts/피드.md."""
+"""캡션을 만든다. 맛집은 저장된 문구를 고르고, 그 외는 prompts/캡션_*.md 또는 피드.md."""
 
 from __future__ import annotations
 
+import json
 import os
+import random
 import re
 
 import paths
@@ -27,10 +29,6 @@ def domestic_prompt_path():
     return os.path.join(paths.app_dir(), "prompts", "캡션_국내여행.md")
 
 
-def restaurant_prompt_path():
-    return os.path.join(paths.app_dir(), "prompts", "캡션_맛집.md")
-
-
 def _fill_travel(template, place, region, season):
     return (
         template.replace("{place_name}", place or "없음")
@@ -39,13 +37,72 @@ def _fill_travel(template, place, region, season):
     )
 
 
-def _fill_restaurant_caption(template, place, region, menu, feature):
-    return (
-        template.replace("{place_name}", place or "없음")
-        .replace("{region}", region or "없음")
-        .replace("{menu_name}", menu or "없음")
-        .replace("{feature}", feature or "없음")
-    )
+_RESTAURANT_GAP = 10
+
+
+def _restaurant_bank_path():
+    return os.path.join(paths.app_dir(), "prompts", "맛집_문구.txt")
+
+
+def _restaurant_recent_path():
+    folder = os.path.join(paths.app_dir(), "ig_queue")
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, "restaurant_caption_recent.json")
+
+
+def _restaurant_captions():
+    path = _restaurant_bank_path()
+    if not os.path.isfile(path):
+        raise RuntimeError(f"맛집 문구 파일이 없습니다: {path}")
+    with open(path, encoding="utf-8") as file:
+        text = file.read().replace("\r\n", "\n").strip()
+    blocks = []
+    for block in re.split(r"\n\s*\n", text):
+        lines = [line.strip() for line in block.splitlines() if line.strip()]
+        if not lines:
+            continue
+        lines[0] = re.sub(r"^\d+\.\s*", "", lines[0]).strip()
+        if lines[0]:
+            blocks.append("\n".join(lines))
+    if not blocks:
+        raise RuntimeError("맛집 문구가 비어 있습니다.")
+    return blocks
+
+
+def _load_recent_restaurant():
+    path = _restaurant_recent_path()
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, encoding="utf-8") as file:
+            data = json.load(file)
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [item for item in data if isinstance(item, str) and item.strip()]
+
+
+def _save_recent_restaurant(items):
+    path = _restaurant_recent_path()
+    with open(path, "w", encoding="utf-8", newline="\n") as file:
+        json.dump(items[-_RESTAURANT_GAP:], file, ensure_ascii=False, indent=2)
+
+
+def pick_restaurant_caption():
+    """저장된 맛집 글 중 하나를 고른다. 최근 10개와는 겹치지 않는다."""
+    pool = _restaurant_captions()
+    recent = _load_recent_restaurant()
+    blocked = set(recent[-_RESTAURANT_GAP:])
+    choices = [item for item in pool if item not in blocked]
+    if not choices:
+        choices = [item for item in pool if not recent or item != recent[-1]]
+    if not choices:
+        choices = pool
+    picked = random.choice(choices)
+    recent.append(picked)
+    _save_recent_restaurant(recent)
+    return picked
 
 
 def _read_caption_template(path, label):
@@ -93,33 +150,6 @@ def _caption_request(job):
                 user += "\n사진 화면: " + re.sub(r"\s+", " ", scene)[:500]
                 user += "\n캡션 분위기는 이 사진 화면과 맞게 쓰세요."
         return system, user + _hash_note()
-    if category == "맛집":
-        place = (memo.get("name") or "").strip()
-        region = (memo.get("place") or "").strip()
-        menu = (memo.get("menu") or "").strip()
-        feature = (memo.get("feature") or "").strip()
-        system = _fill_restaurant_caption(
-            _read_caption_template(restaurant_prompt_path(), "맛집"),
-            place,
-            region,
-            menu,
-            feature,
-        )
-        user = "\n".join(
-            [
-                f"가게명: {place or '없음'}",
-                f"지역: {region or '없음'}",
-                f"메뉴: {menu or '없음'}",
-                f"가게 특색: {feature or '없음'}",
-            ]
-        )
-        if not place:
-            user += "\n가게명이 없으면 가게명을 지어내지 마세요."
-        if not region:
-            user += "\n지역이 없으면 지역 해시태그를 만들지 마세요."
-        if not feature:
-            user += "\n가게 특색이 없으면 특색 문장을 만들지 마세요."
-        return system, user + _hash_note()
     if category in ("요리", "핫토픽"):
         path = os.path.join(paths.app_dir(), "prompts", f"캡션_{category}.md")
         template = _read_caption_template(path, category)
@@ -141,19 +171,45 @@ def _clean(text):
     return body.strip()
 
 
-def write_job_caption(job):
-    """폴더의 메모로 캡션을 써 caption.txt 에 저장한다."""
-    from ii_ai import generate_text
+_CAPTION_EMOJIS = (
+    "😀", "😁", "😂", "🤣", "😊", "😍", "🥰", "😘", "😜", "🤗",
+    "😎", "🤩", "😇", "🙂", "😋", "🤤", "😌", "😏", "🥳", "😴",
+    "👍", "👏", "🙌", "💪", "✌️", "🤞", "🤝", "🙏", "💯", "🔥",
+    "✨", "🌟", "💫", "⭐", "🌈", "☀️", "🌸", "🍀", "🍃", "🍂",
+    "🍎", "🍓", "🍋", "🍉", "🍇", "🍒", "🍑", "🥝", "🥑", "🍔",
+    "🍕", "🍣", "🍜", "☕", "🍰", "🍦", "🍺", "🥂", "🍽️", "🍱",
+    "📷", "📸", "🎬", "🎵", "🎶", "✈️", "🚗", "🏡", "🏖️", "⛰️",
+    "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "🤎", "❣️",
+)
 
+
+def pick_emoji_caption(count=3):
+    """랜덤 이모지 count개를 골라 캡션으로 쓴다."""
+    pool = list(_CAPTION_EMOJIS)
+    random.shuffle(pool)
+    return "".join(pool[: max(1, int(count))])
+
+
+def write_job_caption(job):
+    """당분간 프롬프트·맛집 문구·Cloudflare 없이 랜덤 이모지 3개만 넣는다."""
     folder = job["folder"]
-    system, user = _caption_request(job)
+    category = ((job.get("memo") or {}).get("category") or "").strip()
     print(f"캡션 작성: {job['name']}")
-    raw = generate_text(user, system=system)
+    # 당분간 전체 주석: 프롬프트 / 맛집 문구 / Cloudflare 캡션
+    # if category == "맛집":
+    #     raw = pick_restaurant_caption()
+    #     print("맛집 글은 저장된 문구에서 넣습니다. Cloudflare는 쓰지 않습니다.")
+    # else:
+    #     from ii_ai import generate_text
+    #
+    #     system, user = _caption_request(job)
+    #     raw = generate_text(user, system=system)
+    raw = pick_emoji_caption(3)
+    print("당분간 캡션은 랜덤 이모지 3개만 넣습니다.")
     import instagram_guard
     import instagram_rules
 
     spec = instagram_rules.load()
-    category = ((job.get("memo") or {}).get("category") or "").strip()
     caption, hit = instagram_guard.finish_caption(
         _clean(raw),
         category,

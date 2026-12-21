@@ -10,7 +10,6 @@ import paths
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 VIDEO_EXTS = (".mp4",)
 MEMO_NAMES = ("memo.txt", "메모.txt")
-CAPTION_NAMES = ("caption.txt", "캡션.txt")
 PUBLISHED_NAME = "published.txt"
 MAX_IMAGES = 20
 
@@ -66,6 +65,23 @@ def _find_named(folder, names):
         if os.path.isfile(path):
             return path
     return ""
+
+
+_SKIP_TEXT = {"memo.txt", "메모.txt", "published.txt", "sources.txt"}
+
+
+def _caption_files(folder):
+    """메모·기록용 txt 를 빼고, 이름이 어떤 txt 든 글 파일로 본다."""
+    found = []
+    for name in sorted(os.listdir(folder)):
+        if name.startswith("."):
+            continue
+        if name.lower() in _SKIP_TEXT:
+            continue
+        path = os.path.join(folder, name)
+        if os.path.isfile(path) and os.path.splitext(name)[1].lower() == ".txt":
+            found.append(path)
+    return found
 
 
 def parse_memo(text):
@@ -178,8 +194,14 @@ def load_job(folder):
     folder = os.path.abspath(folder)
     memo_path = _find_named(folder, MEMO_NAMES)
     memo = parse_memo(_read_text(memo_path) if memo_path else "")
-    caption_path = _find_named(folder, CAPTION_NAMES)
-    caption = _read_text(caption_path) if caption_path else ""
+    caption_files = _caption_files(folder)
+    caption_path = caption_files[0] if caption_files else ""
+    caption_parts = []
+    for path in caption_files:
+        text = _read_text(path)
+        if text:
+            caption_parts.append(text)
+    caption = "\n\n".join(caption_parts).strip()
     images, videos, bgm = _list_media(folder)
     error = ""
     if images and videos:
